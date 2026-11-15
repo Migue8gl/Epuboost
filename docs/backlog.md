@@ -11,6 +11,16 @@
       clean step's line break fixes and the marker have them (`tests/test_clean.py`); the rest
       only end-to-end.
 
+- [ ] **A Kobo to time it on**: every number in `reliability.md` is about the file. Time a
+      chapter of *Pro Git* opening before and after.
+- [ ] **Speed of the images step**: PNG encoding is most of the time on picture-heavy books
+      (66 s for a 67 MB book, 44 s of it in Pillow's encoder). Process pictures in parallel.
+- [ ] **EXIF orientation** is dropped when a JPEG is recompressed. E-readers ignore it, browsers
+      apply it: keep the tag so the picture looks the same everywhere.
+- [ ] **Documents that aren't valid XML** are left as they are by every step; if a picture they
+      use is renamed (WebP to JPEG), the safety net undoes the whole images step. Rewrite the
+      reference as text instead.
+
 ## Medium priority
 
 - [ ] **Standalone binaries** (PyInstaller or similar) for Windows, macOS and Linux, built in CI and
@@ -26,6 +36,10 @@
 
 ## Done
 
+- [x] **Reliability pass (2026-11-15)**, on 81 real books with `scripts/corpus_check.py`: the
+      safety net, fifteen fixes and the palette for PNGs. See `reliability.md`.
+- [x] Used from paper2epub's web as its EPUB optimizer, and compared with Calibre for its blog
+      (`scripts/compare_tools.py`). Python 3.11 and Pillow 10.4 are supported for that.
 - [x] Pages still repeated or lost lines in some books: `<br>` styled `display: block` outside
       code blocks (Calibre's blank-line paragraphs `<p><br class="calibre5"/></p>`) now get
       `display: inline`. `--analyze` reports them under `pagination`. See `kobo-pagination.md`.

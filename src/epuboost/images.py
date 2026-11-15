@@ -6,13 +6,17 @@ from __future__ import annotations
 import io
 import posixpath
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 
 from .epub import Book
 
 NATIVE_FORMATS = {"JPEG", "PNG", "GIF"}
 PNG_TO_JPEG_MIN = 200_000  # only consider turning PNGs this big into JPEGs
 PNG_TO_JPEG_RATIO = 0.4  # ...and only if the JPEG is this much smaller (photos, not line art)
+# A PNG with 256 colours instead of millions is a third of the size, and for diagrams and
+# screenshots nobody can tell: it is used when the worst channel's error stays under this
+# (RMS, of 255; about 40 dB), which photographs and smooth gradients don't pass.
+PALETTE_MAX_ERROR = 2.55
 
 Image.MAX_IMAGE_PIXELS = None  # book images are trusted enough; avoid DecompressionBombError
 
@@ -30,6 +34,28 @@ def _is_gray(img: Image.Image) -> bool:
     return ImageChops.difference(r, g).getbbox() is None and ImageChops.difference(g, b).getbbox() is None
 
 
+def _to_8_bits(img: Image.Image) -> Image.Image:
+    """16-bit and float grays as 8-bit. Pillow's own conversion clips them: every value over
+    255 becomes white."""
+    img = img.convert("F")
+    top = img.getextrema()[1]
+    if top > 255:
+        img = img.point(lambda v: v * (255 / (65535 if top <= 65535 else top)))
+    return img.convert("L")
+
+
+def _as_palette(img: Image.Image) -> Image.Image | None:
+    """`img` with a 256-colour palette, if that is faithful enough; None for photographs."""
+    methods = [Image.Quantize.FASTOCTREE] if img.mode == "RGBA" else [Image.Quantize.MEDIANCUT, Image.Quantize.FASTOCTREE]
+    best, best_error = None, PALETTE_MAX_ERROR
+    for method in methods:
+        candidate = img.quantize(256, method=method, dither=Image.Dither.NONE)
+        error = max(ImageStat.Stat(ImageChops.difference(img, candidate.convert(img.mode))).rms)
+        if error <= best_error:
+            best, best_error = candidate, error
+    return best
+
+
 def _encode(img: Image.Image, fmt: str, quality: int) -> bytes:
     buf = io.BytesIO()
     if fmt == "JPEG":
@@ -40,8 +66,13 @@ def _encode(img: Image.Image, fmt: str, quality: int) -> bytes:
     return buf.getvalue()
 
 
-def _optimize_image(data: bytes, box: tuple[int, int], grayscale: bool, quality: int) -> tuple[bytes, str] | None:
-    """Returns (new data, "JPEG"|"PNG") or None to keep the original."""
+def _optimize_image(
+    data: bytes, box: tuple[int, int], grayscale: bool, quality: int, needed_only: bool = False
+) -> tuple[bytes, str] | None:
+    """Returns (new data, "JPEG"|"PNG") or None to keep the original.
+
+    `needed_only` skips recompressing just to save space: a JPEG saved again loses a little
+    more each time, so a book that was already optimized only gets what it must."""
     img = Image.open(io.BytesIO(data))
     fmt = img.format
     if fmt == "GIF":
@@ -51,6 +82,8 @@ def _optimize_image(data: bytes, box: tuple[int, int], grayscale: bool, quality:
     img.load()
     alpha = _has_alpha(img)
     palette = img.mode == "P"
+    if img.mode.startswith(("I", "F")):
+        img = _to_8_bits(img)
     if img.mode not in ("RGB", "RGBA", "L", "LA"):
         img = img.convert("RGBA" if alpha else "RGB")
     if img.width > box[0] or img.height > box[1]:
@@ -67,11 +100,15 @@ def _optimize_image(data: bytes, box: tuple[int, int], grayscale: bool, quality:
         if palette and img.mode in ("RGB", "RGBA"):
             img = img.quantize(256, method=Image.Quantize.FASTOCTREE)
         out, out_fmt = _encode(img, "PNG", quality), "PNG"
+        if img.mode in ("RGB", "RGBA") and (reduced := _as_palette(img)) is not None:
+            smaller = _encode(reduced, "PNG", quality)
+            if len(smaller) < len(out) * 0.9:
+                out = smaller
         if not alpha and len(out) >= PNG_TO_JPEG_MIN:
             jpeg = _encode(img, "JPEG", quality)
             if len(jpeg) < len(out) * PNG_TO_JPEG_RATIO:
                 out, out_fmt = jpeg, "JPEG"
-    if must or out_fmt != fmt or len(out) <= len(data) * 0.9:
+    if must or out_fmt != fmt or (not needed_only and len(out) <= len(data) * 0.9):
         return out, out_fmt
     return None
 
@@ -88,13 +125,13 @@ def _new_path(book: Book, path: str, fmt: str) -> str:
 
 
 def optimize_images(
-    book: Book, box: tuple[int, int], grayscale: bool, quality: int, log: list[str]
+    book: Book, box: tuple[int, int], grayscale: bool, quality: int, log: list[str], needed_only: bool = False
 ) -> None:
     before = after = count = converted = 0
     for path in book.image_paths():
         data = book.files[path]
         try:
-            result = _optimize_image(data, box, grayscale, quality)
+            result = _optimize_image(data, box, grayscale, quality, needed_only)
         except Exception as exc:  # unreadable image: leave it alone
             log.append(f"could not optimize {path}: {exc}")
             continue

@@ -23,11 +23,35 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _BLANK_LINES_RE = re.compile(r"\n\s*\n\s*")
 
 
+# Families that are monospaced without saying `monospace`: code must stay code.
+_MONO_RE = re.compile(r"mono|courier|consol|menlo|monaco|typewriter|terminal|fixed|code|andale", re.I)
+_PRIVATE_USE_RE = re.compile("[\ue000-\uf8ff]")
+
+
 def _decode(data: bytes) -> str | None:
     try:
-        return data.decode("utf-8").lstrip("﻿")
+        return data.decode("utf-8").lstrip("\ufeff")
     except UnicodeDecodeError:
         return None
+
+
+def _decode_css(data: bytes) -> str:
+    """CSS is ASCII where it matters: a stray Latin-1 byte in a comment mustn't hide the rules."""
+    return _decode(data) or data.decode("cp1252", "replace")
+
+
+def _serialize(rule) -> str:
+    return "" if rule.type == "error" else rule.serialize()
+
+
+def needs_own_fonts(book: Book) -> bool:
+    """Whether the text uses private-use characters (icon and symbol fonts), which only the
+    book's own fonts can draw."""
+    return any(
+        _PRIVATE_USE_RE.search(html.unescape(text))
+        for path in book.xhtml_paths()
+        if (text := _decode(book.files[path])) is not None
+    )
 
 
 def _family_names(tokens) -> set[str]:
@@ -98,9 +122,7 @@ def clean_font_faces(book: Book, log: list[str]) -> None:
     drop `src` from non-@font-face rules, and delete orphaned font files."""
     sheets = {}
     for path in book.css_paths():
-        text = _decode(book.files[path])
-        if text is not None:
-            sheets[path] = tinycss2.parse_stylesheet(text, skip_comments=False, skip_whitespace=False)
+        sheets[path] = tinycss2.parse_stylesheet(_decode_css(book.files[path]), skip_comments=False, skip_whitespace=False)
 
     used: set[str] = set()
     for rules in sheets.values():
@@ -133,7 +155,7 @@ def clean_font_faces(book: Book, log: list[str]) -> None:
                     out.append(fixed)
                     changed = True
                     continue
-            out.append(rule.serialize())
+            out.append(_serialize(rule))
         if changed:
             book.write(path, "".join(out).encode("utf-8"))
 
@@ -203,9 +225,11 @@ def _strip_decls(content) -> str | None:
     decls = [d for d in tinycss2.parse_declaration_list(content) if d.type == "declaration"]
     kept, changed = [], False
     for d in decls:
-        if d.lower_name != "font-family":
+        if d.lower_name == "src":
+            changed = True  # a stray `src: url(font)` outside @font-face still points to the font
+        elif d.lower_name != "font-family":
             kept.append(d.serialize())
-        elif "monospace" in _family_names(d.value):
+        elif any(_MONO_RE.search(name) for name in _family_names(d.value)):
             kept.append("font-family: monospace")  # keep code blocks monospaced
             changed |= tinycss2.serialize(d.value).strip().lower() != "monospace"
         else:
@@ -231,7 +255,7 @@ def _strip_rules(rules) -> tuple[str, bool]:
                 out.append(f"@{rule.at_keyword}{tinycss2.serialize(rule.prelude)}{{{inner}\n}}")
                 changed = True
                 continue
-        out.append(rule.serialize())
+        out.append(_serialize(rule))
     return "".join(out), changed
 
 
@@ -257,9 +281,7 @@ def strip_fonts(book: Book, log: list[str]) -> None:
     """Remove every embedded font and font-family declaration so the reader's own
     fonts are used (monospace is kept for code)."""
     for path in book.css_paths():
-        text = _decode(book.files[path])
-        if text is None:
-            continue
+        text = _decode_css(book.files[path])
         out, changed = _strip_rules(tinycss2.parse_stylesheet(text, skip_comments=False, skip_whitespace=False))
         if changed:
             book.write(path, _BLANK_LINES_RE.sub("\n\n", out).strip().encode("utf-8") + b"\n")

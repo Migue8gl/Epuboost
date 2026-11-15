@@ -9,9 +9,16 @@
   `kobo-pagination.md`.
 - Installed with `uv tool install` or run from a clone with `uv sync`.
 
+- **A safety net** (`verify.py`): after every step the book's words, links and pictures are
+  compared with the original's, and a step that would change them is undone. 81 of 81 real books
+  pass an independent check in the three variants (2026-11-15): `reliability.md`.
+- Used by paper2epub's web site as its EPUB optimizer (`paper2epub/web/boost.py` there calls
+  `epuboost.optimize.optimize`). It pins a commit of this repository: after a change here that
+  the site should get, push and move its pin.
+
 ## Platforms
 
-- Pure Python (3.12+). Every compiled dependency (lxml, Pillow, fonttools) ships wheels for
+- Pure Python (3.11+; Pillow 10.4+, for paper2epub's environment). Every compiled dependency (lxml, Pillow, fonttools) ships wheels for
   Windows (x64, arm64), macOS (Intel, Apple Silicon) and Linux (glibc and musl, x64 and arm64),
   and uv downloads Python itself if needed, so nothing needs to be compiled on install.
 - Not dockerized, on purpose: see `backlog.md`.
@@ -36,7 +43,8 @@ styles, idempotence) and the versioned marker.
 
 ## Known limitations
 
-- Only the clean step has unit tests; the other steps are tested end-to-end only.
+- The clean step and the safety behaviours have unit tests (`test_clean.py`, `test_safety.py`); font subsetting
+  with a real font and the kepub spans are tested end-to-end and by the corpus check only.
 - The pagination fixes can't be checked automatically: they need a Kobo reading the book with
   RMSDK.
 - Not published on PyPI; installing needs `git` and uv.

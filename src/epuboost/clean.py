@@ -32,8 +32,9 @@ def remove_broken_links(book: Book, log: list[str]) -> None:
         if dirty:
             book.write(path, serialize_xhtml(tree))
     for item in book.items():
-        if book.item_path(item) not in book.files:
+        if not book.is_remote(item) and book.item_path(item) not in book.files:
             book.remove(book.item_path(item))
+            book.changed = True
             log.append(f"removed manifest entry for missing {item.get('href')}")
     if removed:
         log.append(f"removed {removed} links to missing files")

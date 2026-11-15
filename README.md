@@ -26,9 +26,15 @@ on any device.
 Your original files are never modified. Each book is built in a temporary file, validated, and
 only then moved into place, so if anything goes wrong nothing is written.
 
+**It checks its own work.** After every step, `epuboost` compares the book with the original:
+the same words in the same order, every link landing where it did, every picture still there. A
+step that would change any of that is undone and reported (`skipped the split step: ...`), and
+the rest of the book is still optimized. How this is tested on real books is in
+[`docs/reliability.md`](docs/reliability.md).
+
 ## Installation
 
-You need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
+You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
 
 **Option 1: install it as a command** (recommended). This makes `epuboost` available from any
 folder:
@@ -161,4 +167,11 @@ Elipsa `1404x1872`.
   are ignored.
 - With `--in-place`, processed books get a `<meta name="epuboost">` marker and are skipped on later
   runs, until a newer epuboost brings fixes they don't have yet. Use `-f` to process them again.
-- DRM-protected books can't be optimized. `--analyze` flags them.
+- DRM-protected books can't be optimized. `--analyze` flags them, and optimizing reports an error
+  and writes nothing.
+- Fixed-layout books (comics, picture books) keep their fonts and files: only their images are
+  recompressed, without resizing.
+- Books whose text uses private-use characters (icon and symbol fonts) keep their fonts, shrunk,
+  even without `--keep-fonts`.
+- Splitting a chapter starts a new page where the new file begins. It prefers headings, but a
+  long chapter without them gets a page break between two paragraphs.

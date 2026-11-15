@@ -102,7 +102,7 @@ def _convert_file(data: bytes) -> bytes | None:
     head = root.find(q("head"))
     if head is not None:
         style = etree.SubElement(head, q("style"), type="text/css")
-        style.set("class", "kobostylehacks")
+        # No class or id to name it, as kepubify does: neither is valid on <style> in EPUB 2.
         style.text = STYLE_HACKS
     return serialize_xhtml(tree)
 

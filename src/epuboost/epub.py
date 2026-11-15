@@ -61,7 +61,25 @@ def parse_xml(data: bytes) -> etree._ElementTree:
     return etree.ElementTree(etree.fromstring(text.encode("utf-8"), _XML_PARSER))
 
 
+_ADDED_META_RE = re.compile(rb"""<meta\s+http-equiv=["']Content-Type["'][^>]*>\s*""", re.I)
+
+
+# The whole book, not one page of it (a spine item can be pre-paginated on its own).
+_FIXED_OPF_RE = re.compile(rb"""property=["']rendition:layout["'][^>]*>\s*pre-paginated""")
+_FIXED_APPLE_RE = re.compile(rb"""name=["']fixed-layout["'][^>]*>\s*true""")
+
+
+class Unsupported(Exception):
+    """A book epuboost won't touch (DRM, too big to be a book): reported, never half-done."""
+
+
 def serialize_xhtml(tree: etree._ElementTree) -> bytes:
+    # libxml2 adds a <meta http-equiv="Content-Type"> to XHTML documents that lack one, which
+    # epubcheck rejects next to an HTML5 <meta charset>.
+    had_meta = any(
+        (el.get("http-equiv") or "").lower() == "content-type"
+        for el in tree.getroot().iter(f"{{{XHTML_NS}}}meta")
+    )
     # Avoid self-closing non-void tags (<a id="x"/>), which HTML parsers misread.
     for el in tree.getroot().iter():
         if (
@@ -71,7 +89,8 @@ def serialize_xhtml(tree: etree._ElementTree) -> bytes:
             and etree.QName(el).localname not in VOID_ELEMENTS
         ):
             el.text = ""
-    return etree.tostring(tree, xml_declaration=True, encoding="utf-8")
+    data = etree.tostring(tree, xml_declaration=True, encoding="utf-8")
+    return data if had_meta else _ADDED_META_RE.sub(b"", data, count=1)
 
 
 def serialize_xml(tree: etree._ElementTree) -> bytes:
@@ -106,19 +125,63 @@ def _rewrite_css_urls(css: str, base: str, old: str, new: str) -> str:
     return _CSS_URL_RE.sub(repl, css)
 
 
+def _real_name(info: zipfile.ZipInfo) -> str:
+    """The entry's name. Old zip tools store UTF-8 names without saying so, and zipfile then
+    reads them as cp437: the manifest would point to files that seem to be missing."""
+    name = info.filename
+    if not info.flag_bits & 0x800 and not name.isascii():
+        try:
+            name = name.encode("cp437").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return name.replace("\\", "/")
+
+
 class Book:
-    def __init__(self, path: str):
+    # A book is held in memory: refuse archives that unpack to more than this (a zip bomb, or
+    # not a book). `max_bytes=None` lifts the limit.
+    MAX_BYTES = 2 << 30
+    MAX_FILES = 20_000
+
+    def __init__(self, path: str, max_bytes: int | None = MAX_BYTES):
         self.path = path
         with zipfile.ZipFile(path) as zf:
-            self.infos: dict[str, zipfile.ZipInfo] = {i.filename: i for i in zf.infolist() if not i.is_dir()}
-            self.files: dict[str, bytes] = {name: zf.read(name) for name in self.infos}
+            entries = [i for i in zf.infolist() if not i.is_dir()]
+            if len(entries) > self.MAX_FILES:
+                raise Unsupported(f"{len(entries)} files inside: not a book")
+            if max_bytes is not None and sum(i.file_size for i in entries) > max_bytes:
+                raise Unsupported("unpacks to more than this tool handles")
+            if any(i.flag_bits & 0x1 for i in entries):
+                raise Unsupported("the zip is password-protected")
+            self.infos: dict[str, zipfile.ZipInfo] = {_real_name(i): i for i in entries}
+            self.files: dict[str, bytes] = {name: zf.read(info) for name, info in self.infos.items()}
+        self.touched: set[str] = set()  # files written by a step
+        if "META-INF/container.xml" not in self.files:
+            raise Unsupported("not an EPUB (no META-INF/container.xml)")
         container = parse_xml(self.files["META-INF/container.xml"])
         rootfile = container.find(f".//{{{CONTAINER_NS}}}rootfile")
         self.opf_path = unquote(rootfile.get("full-path"))
         self.opf_dir = posixpath.dirname(self.opf_path)
         self.opf = parse_xml(self.files[self.opf_path])
+        if self.manifest is None or self.spine is None:
+            raise Unsupported("the package file has no manifest or spine")
         self.encrypted = self._encrypted_paths()
         self.changed = False
+
+    def has_drm(self) -> bool:
+        """Encrypted text or pictures. Obfuscated fonts alone aren't DRM."""
+        return any(posixpath.splitext(p)[1].lower() not in FONT_EXTS for p in self.encrypted) or any(
+            name in self.files for name in ("META-INF/rights.xml", "META-INF/sinf.xml"))
+
+    def fixed_layout(self) -> bool:
+        """Pages drawn at fixed positions (comics, picture books): fonts and files must stay."""
+        display = self.files.get("META-INF/com.apple.ibooks.display-options.xml", b"")
+        return bool(
+            _FIXED_OPF_RE.search(self.files[self.opf_path]) or _FIXED_APPLE_RE.search(display))
+
+    def is_remote(self, item) -> bool:
+        parts = urlsplit(item.get("href", ""))
+        return bool(parts.scheme or parts.netloc)
 
     # -- OPF helpers -----------------------------------------------------
 
@@ -210,6 +273,7 @@ class Book:
     def write(self, path: str, data: bytes) -> None:
         if self.files.get(path) != data:
             self.files[path] = data
+            self.touched.add(path)
             self.changed = True
 
     def insert_after(self, existing: str, path: str, data: bytes) -> None:
@@ -299,8 +363,7 @@ class Book:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             # The mimetype entry must be first and stored uncompressed.
-            if "mimetype" in self.files:
-                zf.writestr(zipfile.ZipInfo("mimetype"), self.files["mimetype"], zipfile.ZIP_STORED)
+            zf.writestr(zipfile.ZipInfo("mimetype"), b"application/epub+zip", zipfile.ZIP_STORED)
             for name, data in self.files.items():
                 if name == "mimetype":
                     continue

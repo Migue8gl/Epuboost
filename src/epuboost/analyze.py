@@ -36,7 +36,7 @@ def analyze(path: str, settings: Settings) -> Analysis:
         return a
 
     xhtml = book.xhtml_paths()
-    if any(p in book.encrypted for p in xhtml):
+    if book.has_drm():
         a.issues["drm"] = "DRM-protected, can't be optimized"
         return a
 
@@ -80,7 +80,7 @@ def analyze(path: str, settings: Settings) -> Analysis:
     if breaks:
         a.issues["pagination"] = f"{breaks} line breaks that can make pages repeat or skip lines"
 
-    missing = [i.get("href") for i in book.items() if book.item_path(i) not in book.files]
+    missing = [i.get("href") for i in book.items() if not book.is_remote(i) and book.item_path(i) not in book.files]
     if missing:
         a.issues["broken"] = f"{len(missing)} manifest entries point to missing files"
     return a

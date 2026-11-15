@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import posixpath
+from urllib.parse import unquote
 
 from lxml import etree
 
@@ -114,11 +115,23 @@ def _split_one(book: Book, path: str, limit: int):
         book.insert_after(previous, chunk_path, serialize_xhtml(doc))
         previous = chunk_path
     _register_chunks(book, path, chunk_paths[1:])
+    _refresh_properties(book, path)
     return chunk_paths, id_map
+
+
+def _properties(item, data: bytes) -> str:
+    """The manifest properties of a chunk: those of the original that are still true of it."""
+    keep = []
+    for prop in (item.get("properties") or "").split():
+        needle = {"svg": b"<svg", "mathml": b"<math", "scripted": b"<script"}.get(prop)
+        if prop not in ("nav", "cover-image") and (needle is None or needle in data or b":" + needle[1:] in data):
+            keep.append(prop)
+    return " ".join(keep)
 
 
 def _register_chunks(book: Book, original: str, new_paths: list[str]) -> None:
     item = next(i for i in book.items() if book.item_path(i) == original)
+    properties = item.get("properties")
     anchor_item = item
     refs = [r for r in book.spine.findall("opf:itemref", NS) if r.get("idref") == item.get("id")]
     anchor_ref = refs[0] if refs else None
@@ -127,6 +140,8 @@ def _register_chunks(book: Book, original: str, new_paths: list[str]) -> None:
         new_item.set("id", book.unique_id(f"{item.get('id')}_split"))
         new_item.set("href", book.path_to_href(new_path))
         new_item.set("media-type", item.get("media-type"))
+        if properties and (kept := _properties(item, book.files[new_path])):
+            new_item.set("properties", kept)
         new_item.tail = anchor_item.tail
         anchor_item.addnext(new_item)
         anchor_item = new_item
@@ -140,13 +155,42 @@ def _register_chunks(book: Book, original: str, new_paths: list[str]) -> None:
             anchor_ref = new_ref
 
 
+def _refresh_properties(book: Book, original: str) -> None:
+    item = next(i for i in book.items() if book.item_path(i) == original)
+    if item.get("properties") is None:
+        return
+    special = [p for p in item.get("properties").split() if p in ("nav", "cover-image")]
+    kept = " ".join(special + _properties(item, book.files[original]).split())
+    if kept:
+        item.set("properties", kept)
+    else:
+        del item.attrib["properties"]
+
+
 def split_large_files(book: Book, max_bytes: int, log: list[str]) -> None:
     # original path -> {id: chunk path now containing it}
+    # A chunk can still be too big when it is one element holding everything: once it is alone
+    # in its file, the next pass splits inside it.
+    for _ in range(4):
+        if not _split_pass(book, max_bytes, log):
+            break
+
+
+def _fixed(book: Book) -> set[str]:
+    """Documents that must stay in one file: the navigation and those read aloud in sync."""
+    return {
+        book.item_path(i) for i in book.items()
+        if "nav" in (i.get("properties") or "").split() or i.get("media-overlay")
+    }
+
+
+def _split_pass(book: Book, max_bytes: int, log: list[str]) -> bool:
     moved: dict[str, dict[str, str]] = {}
     origin: dict[str, str] = {}  # chunk path -> original path
+    fixed = _fixed(book)
     for path in book.xhtml_paths():
         original_size = len(book.files[path])
-        if original_size <= max_bytes:
+        if original_size <= max_bytes or path in fixed:
             continue
         try:
             result = _split_one(book, path, max_bytes)
@@ -162,6 +206,7 @@ def split_large_files(book: Book, max_bytes: int, log: list[str]) -> None:
         log.append(f"split {path} ({original_size // 1024} KB) into {len(chunk_paths)} files")
     if moved:
         _rewrite_links(book, moved, origin)
+    return bool(moved)
 
 
 def _retarget(href: str, doc: str, doc_origin: str, moved: dict[str, dict[str, str]]) -> str | None:
@@ -169,10 +214,13 @@ def _retarget(href: str, doc: str, doc_origin: str, moved: dict[str, dict[str, s
         return None
     path_part, frag = href.split("#", 1)
     target = resolve(doc_origin, path_part) if path_part else doc_origin
-    if target not in moved or frag not in moved[target]:
+    if target not in moved:
         return None
-    new_target = moved[target][frag]
+    new_target = moved[target].get(frag) or moved[target].get(unquote(frag))
+    if new_target is None:
+        return None
     new_href = (f"#{frag}" if new_target == doc else f"{relative_href(doc, new_target)}#{frag}")
+
     return new_href if new_href != href else None
 
 

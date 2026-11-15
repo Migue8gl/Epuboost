@@ -6,11 +6,11 @@ readme = "README.md"
 authors = [
     { name = "Migue8gl", email = "migue8gl@proton.me" }
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "fonttools>=4.67.0",
     "lxml>=6.1.3",
-    "pillow>=13.0.0",
+    "pillow>=10.4.0",
     "tinycss2>=1.5.1",
 ]
 

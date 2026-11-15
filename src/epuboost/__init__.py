@@ -68,6 +68,10 @@ def report(r: Result, verbose: bool) -> None:
     if verbose or r.status == "error":
         for line in r.log:
             print(f"    {line}")
+    elif r.warnings:  # a step undone by the safety net is always worth a line
+        for line in r.log:
+            if line.startswith("skipped the "):
+                print(f"    {line}")
 
 
 def main() -> None:
