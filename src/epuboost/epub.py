@@ -21,7 +21,7 @@ ENC_NS = "http://www.w3.org/2001/04/xmlenc#"
 NS = {"opf": OPF_NS, "h": XHTML_NS}
 
 MARKER_NAME = "epuboost"
-MARKER_VERSION = "2"  # bump when a new fix should reach books already processed in place
+MARKER_VERSION = "3"  # bump when a new fix should reach books already processed in place
 
 XHTML_TYPES = {"application/xhtml+xml", "text/html"}
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}

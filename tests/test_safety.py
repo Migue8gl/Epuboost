@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import io
 import zipfile
 import sys
 from pathlib import Path
 
 import pytest
 
-from conftest import write_epub
+from conftest import CONTAINER, write_epub
 from epuboost.epub import Book, Unsupported, _real_name, parse_xml, serialize_xhtml
 from epuboost.fonts import _strip_rules, needs_own_fonts
 from epuboost.optimize import Settings, optimize
 from epuboost.verify import difference, view
 
 import tinycss2
+from PIL import Image
 
 optimize_module = sys.modules["epuboost.optimize"]  # `epuboost.optimize` itself is the function
 
@@ -37,7 +39,7 @@ def book(tmp_path: Path) -> Path:
 
 
 def test_a_step_that_changes_the_text_is_undone(book: Path, tmp_path: Path, monkeypatch) -> None:
-    def lossy_split(b: Book, limit: int, log: list[str]) -> None:
+    def lossy_split(b: Book, limit: int, log: list[str], max_pictures: int | None = None) -> None:
         path = "OEBPS/text/chapter2.xhtml"
         b.write(path, b.files[path].replace(b"Back to", b"Gone to"))
         log.append("split everything")
@@ -207,3 +209,43 @@ def test_diagrams_get_a_palette_and_photographs_do_not() -> None:
 
     noise = Image.frombytes("RGB", (300, 300), os.urandom(300 * 300 * 3)).filter(ImageFilter.GaussianBlur(2))
     assert _as_palette(noise) is None  # a photograph keeps its colours
+
+
+def test_chapters_crowded_with_pictures_are_split(tmp_path: Path) -> None:
+    # A scanned paper: small in bytes, but every formula is a picture, and Kobo loads them all
+    # before it shows the first page of the chapter.
+    formula = '<img src="m.png" alt="formula" style="height:1em"/> and '
+    lines = "".join(f'<p id="p{n}">Line {n} with {formula * 6}words.</p>' for n in range(40))
+    body = f'<h2>Results</h2><p>See <a href="#p39">the last line</a>.</p>{lines}'
+    opf = """<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier></metadata>
+  <manifest>
+    <item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/>
+    <item id="m" href="m.png" media-type="image/png"/>
+  </manifest>
+  <spine><itemref idref="ch"/></spine>
+</package>"""
+    chapter = f"""<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body>{body}</body></html>"""
+    assert len(chapter) < 80 * 1024  # only the pictures call for a split
+    png = io.BytesIO()
+    Image.new("L", (30, 20)).save(png, "PNG")
+    src = tmp_path / "crowded.epub"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr("META-INF/container.xml", CONTAINER)
+        zf.writestr("OEBPS/content.opf", opf)
+        zf.writestr("OEBPS/ch.xhtml", chapter)
+        zf.writestr("OEBPS/m.png", png.getvalue())
+
+    result = optimize(str(src), str(tmp_path / "out.epub"), Settings(steps=frozenset({"split"})))
+
+    assert result.status == "optimized" and not result.warnings, result.log
+    assert any("240 pictures" in line for line in result.log)
+    with zipfile.ZipFile(tmp_path / "out.epub") as zf:
+        pages = {n[6:]: zf.read(n) for n in zf.namelist() if n.startswith("OEBPS/ch")}
+    assert sorted(pages) == ["ch.xhtml", "ch_split001.xhtml", "ch_split002.xhtml", "ch_split003.xhtml"]
+    assert all(data.count(b"<img") <= 60 for data in pages.values())
+    assert b'href="ch_split003.xhtml#p39"' in pages["ch.xhtml"]
+    assert b'id="p39"' in pages["ch_split003.xhtml"]

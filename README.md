@@ -20,7 +20,7 @@ on any device.
 | `clean` | Removes links to missing files (like Calibre's `page-template.xpgt`) and orphan manifest entries. Also fixes line breaks that make Kobo skip or repeat lines and pages: `<br>` inside code blocks become plain newlines, and `<br>` styled as blocks (common in Calibre conversions, e.g. blank lines between paragraphs) are made inline again. |
 | `fonts` | Removes embedded fonts and `font-family` rules, so the book uses your e-reader's fonts. Code blocks stay `monospace`. |
 | `images` | Fits images to the screen and recompresses them, fixes CMYK and progressive JPEGs, and converts WebP, AVIF, BMP and TIFF (which Kobo can't display) to JPEG or PNG. |
-| `split` | Breaks chapters larger than 80 KB into smaller files, and updates every link and the table of contents to match. |
+| `split` | Breaks chapters larger than 80 KB, or with more than 60 pictures, into smaller files, and updates every link and the table of contents to match. Kobo loads every picture in a chapter before it shows a page of it, so a scanned paper whose formulas are hundreds of small images is slow even when its chapters are small. |
 | `kepub` | **Opt-in with `--kepub`.** Writes a `.kepub.epub` with Kobo's sentence markers, so the book opens in Kobo's faster native reader and shows reading stats. |
 
 Your original files are never modified. Each book is built in a temporary file, validated, and
@@ -151,6 +151,7 @@ epuboost books/ --kepub               # every default step, plus .kepub.epub out
 | `--grayscale` | | Convert images to grayscale (for black-and-white e-readers) |
 | `--jpeg-quality N` | `85` | JPEG quality when recompressing |
 | `--split-kb N` | `80` | Split chapters larger than N KB |
+| `--split-images N` | `60` | Split chapters with more than N pictures |
 
 **Screen sizes for `--image-size`:** Clara and Libra (all models) `1264x1680`, Sage `1440x1920`,
 Elipsa `1404x1872`.

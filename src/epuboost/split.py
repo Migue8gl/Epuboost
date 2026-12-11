@@ -12,6 +12,18 @@ from .epub import NS, OPF_NS, XLINK_HREF, Book, localname, parse_xml, relative_h
 
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 WRAPPERS = {"div", "section", "article", "main"}
+# What Kobo has to load to lay out a page: an <img>, or an SVG <image>.
+PICTURES = {"img", "image"}
+
+
+def count_pictures(el) -> int:
+    """The pictures in an element, itself included."""
+    return sum(1 for e in el.iter() if isinstance(e.tag, str) and localname(e) in PICTURES)
+
+
+def file_pictures(data: bytes) -> int:
+    """The pictures in an XHTML file, by its tags: cheap enough to run on every file."""
+    return data.count(b"<img") + data.count(b"<image") + data.count(b":image ")
 
 
 def _container_path(body) -> list[int]:
@@ -37,17 +49,21 @@ def _follow(node, path):
     return node
 
 
-def _plan_chunks(container, limit: int) -> list[tuple[int, int]]:
-    """Group the container's children into [start, end) ranges of ~limit bytes."""
+def _plan_chunks(container, limit: int, max_pictures: int) -> list[tuple[int, int]]:
+    """Group the container's children into [start, end) ranges of ~limit bytes and at most
+    max_pictures pictures, starting a new one at a heading once the current one is half full."""
     children = list(container)
     sizes = [len(etree.tostring(c, encoding="utf-8")) for c in children]
-    ranges, start, current = [], 0, 0
-    for i, (child, size) in enumerate(zip(children, sizes)):
-        heading_break = localname(child) in HEADINGS and current > limit // 2
-        if i > start and (current + size > limit or heading_break):
+    pictures = [count_pictures(c) for c in children]
+    ranges, start, current, current_pics = [], 0, 0, 0
+    for i, (child, size, pics) in enumerate(zip(children, sizes, pictures)):
+        half_full = current > limit // 2 or current_pics > max_pictures // 2
+        heading_break = localname(child) in HEADINGS and half_full
+        if i > start and (current + size > limit or current_pics + pics > max_pictures or heading_break):
             ranges.append((start, i))
-            start, current = i, 0
+            start, current, current_pics = i, 0, 0
         current += size
+        current_pics += pics
     ranges.append((start, len(children)))
     return ranges
 
@@ -73,7 +89,7 @@ def _new_name(book: Book, path: str, n: int) -> str:
     return name
 
 
-def _split_one(book: Book, path: str, limit: int):
+def _split_one(book: Book, path: str, limit: int, max_pictures: int):
     """Split one file. Returns (chunk paths, {id: chunk path}) or None."""
     tree = parse_xml(book.files[path])
     body = tree.getroot().find("h:body", NS)
@@ -81,7 +97,7 @@ def _split_one(book: Book, path: str, limit: int):
         return None
     cpath = _container_path(body)
     container = _follow(body, cpath)
-    ranges = _plan_chunks(container, limit)
+    ranges = _plan_chunks(container, limit, max_pictures)
     if len(ranges) < 2:
         return None
 
@@ -167,12 +183,17 @@ def _refresh_properties(book: Book, original: str) -> None:
         del item.attrib["properties"]
 
 
-def split_large_files(book: Book, max_bytes: int, log: list[str]) -> None:
-    # original path -> {id: chunk path now containing it}
+def split_large_files(book: Book, max_bytes: int, log: list[str], max_pictures: int | None = None) -> None:
+    """Split files over max_bytes, or with more than max_pictures pictures (None: no limit).
+
+    Kobo lays out a whole file before it shows a page of it, loading every picture in it: a
+    chapter of a scanned paper with hundreds of small formula images opens and turns pages slowly
+    even when it is small in bytes."""
+    max_pictures = max_pictures or 1 << 30
     # A chunk can still be too big when it is one element holding everything: once it is alone
     # in its file, the next pass splits inside it.
     for _ in range(4):
-        if not _split_pass(book, max_bytes, log):
+        if not _split_pass(book, max_bytes, max_pictures, log):
             break
 
 
@@ -184,16 +205,17 @@ def _fixed(book: Book) -> set[str]:
     }
 
 
-def _split_pass(book: Book, max_bytes: int, log: list[str]) -> bool:
+def _split_pass(book: Book, max_bytes: int, max_pictures: int, log: list[str]) -> bool:
     moved: dict[str, dict[str, str]] = {}
     origin: dict[str, str] = {}  # chunk path -> original path
     fixed = _fixed(book)
     for path in book.xhtml_paths():
         original_size = len(book.files[path])
-        if original_size <= max_bytes or path in fixed:
+        pictures = file_pictures(book.files[path])
+        if (original_size <= max_bytes and pictures <= max_pictures) or path in fixed:
             continue
         try:
-            result = _split_one(book, path, max_bytes)
+            result = _split_one(book, path, max_bytes, max_pictures)
         except etree.XMLSyntaxError as exc:
             log.append(f"could not split {path}: {exc}")
             continue
@@ -203,7 +225,8 @@ def _split_pass(book: Book, max_bytes: int, log: list[str]) -> bool:
         moved[path] = id_map
         for c in chunk_paths:
             origin[c] = path
-        log.append(f"split {path} ({original_size // 1024} KB) into {len(chunk_paths)} files")
+        what = f"{original_size // 1024} KB" + (f", {pictures} pictures" if pictures > max_pictures else "")
+        log.append(f"split {path} ({what}) into {len(chunk_paths)} files")
     if moved:
         _rewrite_links(book, moved, origin)
     return bool(moved)

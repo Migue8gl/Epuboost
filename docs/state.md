@@ -4,6 +4,9 @@
 
 - CLI with the `clean`, `fonts`, `images`, `split` and `kepub` steps, `--analyze` and `--dry-run`
   (see the README).
+- `split` also splits chapters with more than 60 pictures (`--split-images`), even small ones
+  (2026-12-11): Kobo loads every picture of a chapter before showing it, and paper2epub's books of
+  scanned papers have chapters with 100–440 formula images. Not yet timed on a Kobo.
 - `clean` fixes the two line break patterns known to make Kobo repeat or skip pages (`<br>` in
   `<pre>`, and `<br>` styled `display: block`). Findings and discarded approaches are in
   `kobo-pagination.md`.

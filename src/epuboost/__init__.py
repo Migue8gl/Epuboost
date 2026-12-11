@@ -114,6 +114,8 @@ def main() -> None:
     tuning.add_argument("--grayscale", action="store_true", help="convert all images to grayscale (black & white Kobos)")
     tuning.add_argument("--jpeg-quality", type=int, default=85, help="JPEG quality when recompressing (default: 85)")
     tuning.add_argument("--split-kb", type=int, default=80, help="split chapters larger than this (default: 80)")
+    tuning.add_argument("--split-images", type=int, default=60, metavar="N",
+                        help="split chapters with more pictures than this (default: 60)")
     args = parser.parse_args()
 
     selected = (args.only or DEFAULT_STEPS - args.skip) | ({"kepub"} if args.kepub else set())
@@ -124,6 +126,7 @@ def main() -> None:
         steps=selected,
         keep_fonts=args.keep_fonts,
         split_kb=args.split_kb,
+        split_images=args.split_images,
         subset_font_kb=args.subset_font_kb,
         image_size=args.image_size,
         grayscale=args.grayscale,

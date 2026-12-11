@@ -13,6 +13,7 @@ from .clean import fix_block_breaks, fix_pre_breaks
 from .epub import FONT_EXTS, Book
 from .images import NATIVE_FORMATS
 from .optimize import Settings
+from .split import file_pictures
 
 
 @dataclass
@@ -48,10 +49,15 @@ def analyze(path: str, settings: Settings) -> Analysis:
         a.issues["fonts"] = f"{len(fonts)} embedded ({_mb(size)}{detail})"
 
     big_chapters = [len(book.files[p]) for p in xhtml if len(book.files[p]) > settings.split_kb * 1024]
+    pictures = [file_pictures(book.files[p]) for p in xhtml]
+    crowded = [n for n in pictures if n > settings.split_images]
+    chapters = []
     if big_chapters:
-        a.issues["chapters"] = (
-            f"{len(big_chapters)} over {settings.split_kb} KB (largest {max(big_chapters) // 1024} KB)"
-        )
+        chapters.append(f"{len(big_chapters)} over {settings.split_kb} KB (largest {max(big_chapters) // 1024} KB)")
+    if crowded:
+        chapters.append(f"{len(crowded)} with over {settings.split_images} pictures (most {max(crowded)})")
+    if chapters:
+        a.issues["chapters"] = ", ".join(chapters)
 
     oversized = unsupported = slow = 0
     image_bytes = 0

@@ -24,6 +24,7 @@ class Settings:
     steps: frozenset[str] = DEFAULT_STEPS
     keep_fonts: bool = False  # subset embedded fonts instead of removing them
     split_kb: int = 80
+    split_images: int = 60  # also split chapters with more pictures than this
     subset_font_kb: int = 150
     image_size: tuple[int, int] = (1264, 1680)
     grayscale: bool = False
@@ -92,7 +93,7 @@ def optimize(path: str, dest: str | None, settings: Settings) -> Result:
             optimize_images(book, box, settings.grayscale, settings.jpeg_quality, log, needed_only=seen_before)
 
         plan = [("clean", clean), ("fonts", fonts), ("images", images),
-                ("split", lambda: split_large_files(book, settings.split_kb * 1024, log))]
+                ("split", lambda: split_large_files(book, settings.split_kb * 1024, log, settings.split_images))]
         if book.has_marker() and not settings.force:
             result.status = "skipped"
             plan = []
